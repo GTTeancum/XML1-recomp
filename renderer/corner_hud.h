@@ -9,6 +9,23 @@
 enum class HudGroup { none, panel, items, powers };
 struct HudPlacement { int side=0; HudGroup group=HudGroup::none; };
 
+// Test overlap with the visible map, allowing for transparent borders and
+// rotated tiles. Keep the outer guard away from center labels and panels.
+inline bool xml1_map_bounds(float left,float top,float right,float bottom) {
+    return left>=.73f && right<=1.01f && top>=.275f && bottom<=.725f &&
+           right>=.785f && left<=.95f && bottom>=.365f && top<=.635f;
+}
+
+// A clipped viewport already has its own origin. Apply the same delta as
+// full-frame map geometry without resizing it or re-anchoring its left edge.
+inline unsigned xml1_map_view_x(unsigned x,unsigned width,unsigned screen,
+                               unsigned centered,unsigned content,int mode) {
+    if(!mode || screen<=content || centered>screen-content)return x;
+    unsigned shift=screen-content-centered;
+    if(mode==2)shift+=unsigned(.04f*content+.5f);
+    return uint64_t(x)+width+shift<=screen?x+shift:x;
+}
+
 template<class Matrix>
 inline HudPlacement xml1_hud_draw(const Matrix *m, bool program,
                                   const unsigned char *data,unsigned count,unsigned stride,bool mixed=false) {
@@ -36,13 +53,18 @@ inline HudPlacement xml1_hud_draw(const Matrix *m, bool program,
     int side=right<=.36f?-1:left>=.64f?1:0;
     if(!side)return {};
     const float inner=side<0?right:1-left;
+    // Right minimap covers roughly [0.803,0.923] x [0.382,0.596].
+    // Classify before the wheel and counter bands, even for individual
+    // triangles. Share the counters' horizontal-only edge translation.
+    if(side==1 && xml1_map_bounds(left,top,right,bottom))
+        return {side,HudGroup::items};
     // The gold total and signed pickup amount sit above the potions.
     // In a font batch each glyph (including the plus sign) is independent.
     const float outside=side<0?left:1-right;
     if(outside>=.04f && inner<=.31f && top>=.405f && bottom<=.48f)
         return {side,HudGroup::items};
     if(mixed) {
-        // Only the counter column, level box and power wheel can be extracted
+        // The minimap, counter column, level box and power wheel can be extracted
         // from a shared batch. Leave other text and scenery in the center.
         const float outer=side<0?left:1-right;
         if(outer>=.245f && inner<=.345f && top>=.795f && bottom<=.94f)

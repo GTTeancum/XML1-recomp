@@ -74,6 +74,55 @@ static int test_corner_hud(){
         CHECK(batch.split(m,program,src,16,6,8,nullptr));
         CHECK(batch.split(m,program,src,16,7,8,nullptr));
     }
+    // The minimap spans x=1486..1669 and y=327..510 in a centered
+    // 1524x857 frame. The top strip, left strip and arrow must stay together.
+    for(bool program:{false,true})for(int mode:{0,1,2})for(unsigned screen:{3440u,5120u}) {
+        float verts[9][4][4]={};
+        const float rects[][4]={{.803f,.382f,.923f,.422f},{.803f,.422f,.825f,.596f},
+            {.825f,.422f,.923f,.596f},{.85f,.49f,.87f,.52f},
+            {.803f,.382f,.923f,.596f},
+            // Padded edge tiles extending outside the visible map.
+            {.77f,.326f,.884f,.422f},{.77f,.598f,.884f,.674f},
+            {.751f,.322f,.971f,.678f},{.45f,.35f,.55f,.42f}};
+        uint16_t ids[54];
+        for(unsigned q=0;q<9;++q) {
+            for(unsigned i=0;i<4;++i) {
+                auto p=verts[q][i];
+                p[0]=2*rects[q][i%2?2:0]-1;
+                p[1]=1-2*rects[q][i<2?1:3];p[3]=1;
+            }
+            unsigned j=0;
+            for(int k:{0,1,2,2,1,3})ids[q*6+j++]=uint16_t(q*4+k);
+        }
+        HudBatch map;
+        CHECK(map.split(m,program,(unsigned char*)verts,16,5,54,ids));
+        CHECK(map.runs.size()==2 && map.runs[0].count==48 && map.runs[0].place.side==1);
+        CHECK(!map.runs[1].place.side);
+        for(unsigned q=0;q<8;++q) {
+            auto data=(unsigned char*)verts[q];
+            auto place=xml1_hud_draw(m,program,data,4,16);
+            CHECK(place.side==1);
+            Matrix proj=m[2];unsigned x=(screen-2560)/2;
+            xml1_place_hud(place,mode,screen,x,2560,proj,program,data,4,16);
+            CHECK(x==(mode?screen-2560:(screen-2560)/2));
+            for(unsigned i=0;i<4;++i) {
+                auto p=verts[q][i];
+                CHECK(std::abs(p[0]+proj.m[3][0]-(2*rects[q][i%2?2:0]-1+(mode==2?.08f:0)))<.00001f);
+                CHECK(std::abs(p[1]+proj.m[3][1]-(1-2*rects[q][i<2?1:3]))<.00001f);
+            }
+        }
+    }
+    CHECK(xml1_map_bounds(.85f,.382f,.89f,.422f));
+    CHECK(xml1_map_bounds(.85f,.598f,.89f,.627f));
+    CHECK(!xml1_map_bounds(.46f,.38f,.54f,.60f));
+    CHECK(!xml1_map_bounds(.76f,.70f,.91f,.91f));
+    CHECK(!xml1_map_bounds(.78f,.09f,.92f,.35f));
+    CHECK(xml1_map_view_x(2616,90,3440,440,2560,0)==2616);
+    CHECK(xml1_map_view_x(2616,90,3440,440,2560,1)==3056);
+    CHECK(xml1_map_view_x(2616,90,3440,440,2560,2)==3158);
+    CHECK(xml1_map_view_x(1558,51,2048,262,1524,2)==1881);
+    CHECK(xml1_map_view_x(2890,110,3440,440,2560,2)==2890);
+    puts("PASS minimap tiles, border and marker, separate and mixed draws");
     puts("PASS batched potion digits, level, center text, ability wheel and mirrored placement");
     puts("PASS HUD modes, mirrored panels, counters, center and mixed draws");
     return 0;

@@ -513,9 +513,19 @@ static bool replay_stream(IDirect3DDevice8* device, FILE* file, const char* capt
         const bool scene=wide_mode && full_guest_view(viewport) &&
             xml1_expand_camera(output_width,output_height,source_width,source_height,
                                matrices[2],header[4]==0x80000001u,vb.data(),vertex_count,stride,wide_mode);
-        const bool check_hud=live && wide_mode && corner_mode && hud_allowed && !scene &&
-            full_guest_view(viewport) && xml1_wide_output(output_width,output_height,source_width,source_height);
+        const bool hud_enabled=live && wide_mode && corner_mode && hud_allowed && !scene &&
+            xml1_wide_output(output_width,output_height,source_width,source_height);
+        const bool check_hud=hud_enabled && full_guest_view(viewport);
         viewport=output_viewport(viewport,scene);
+        if(hud_enabled && !check_hud) {
+            const auto ui=xml1_fit_content(output_width,output_height,source_width,source_height);
+            const float left=(float(viewport.X)-ui.x)/ui.width;
+            const float top=(float(viewport.Y)-ui.y)/ui.height;
+            if(xml1_map_bounds(left,top,left+float(viewport.Width)/ui.width,
+                               top+float(viewport.Height)/ui.height))
+                viewport.X=xml1_map_view_x(viewport.X,viewport.Width,output_width,
+                                           unsigned(ui.x),unsigned(ui.width),corner_mode);
+        }
         static HudBatch batch;
         bool split_hud=false;
         if(check_hud) {
