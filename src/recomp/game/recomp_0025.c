@@ -14968,6 +14968,12 @@ loc_0013012C: ;
     PUSH32(esp, 0x00130141u); RECOMP_ABI_CALL(0x0024BA70u, sub_0024BA70); /* call 0x0024BA70 */
 
 loc_00130141: ;
+    /* 13012C passes the camera to 24BA70, which creates its perspective
+       matrix at +110 through 23E930. ESI still owns that camera here. */
+    {
+        extern void xml1_adjust_world_camera(float *);
+        xml1_adjust_world_camera((float *)((uintptr_t)g_xbox_mem_offset + esi + 0x110u));
+    }
     POP32(esp, esi);
     esp += 16; return; /* ret 12 */
 

@@ -41,6 +41,7 @@ int main() {
     REQUIRE(xml1_pc_channel_pointer_read(&pointer));
     REQUIRE(pointer.x==-140 && !pointer.buttons); // releases outside must end drag
     pc_ui::client_width=3440;
+    pc_ui::render_width=3440;pc_ui::render_height=1440;
     pc_ui::client_height=1440;
     pc_ui::aspect_width=1280;pc_ui::aspect_height=720;
     pc_ui::input_mouse(1720,720,VK_LBUTTON,true,0);
