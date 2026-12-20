@@ -22,6 +22,11 @@ static void checked_result(HRESULT hr,const char* expression,const char* file,in
 #include "dx8_state_cache.h"
 #include "program_vertex.h"
 #include "pc_options_ui.h"
+#include "wide_projection.h"
+#include "corner_hud.h"
+static int corner_mode=0;
+static unsigned wide_mode=1;
+static bool hud_allowed=false;
 #include "dx8_readback.h"
 #include "native_vblank.h"
 #include "geometry_stream.h"
@@ -80,10 +85,13 @@ static void (*source_layout_changed)()=nullptr;
 static DWORD scale_coordinate(DWORD value,unsigned output,unsigned source) {
     return (DWORD)(((uint64_t)value*output+source/2)/source);
 }
-static D3DVIEWPORT8 output_viewport(D3DVIEWPORT8 input) {
+static bool full_guest_view(const D3DVIEWPORT8& v) {
+    return !v.X && !v.Y && v.Width==source_width && v.Height==source_height;
+}
+static D3DVIEWPORT8 output_viewport(D3DVIEWPORT8 input,bool scene=false) {
     if((uint64_t)input.X+input.Width>source_width || (uint64_t)input.Y+input.Height>source_height)
         throw std::runtime_error("Guest viewport exceeds source dimensions");
-    const auto content=xml1_fit_content(output_width,output_height,xml1_guest_display_width(source_width,source_height),source_height);
+    const auto content=(scene?xml1_scene_rect:xml1_fit_content)(output_width,output_height,xml1_guest_display_width(source_width,source_height),source_height);
     DWORD right=content.x+scale_coordinate(input.X+input.Width,content.width,source_width);
     DWORD bottom=content.y+scale_coordinate(input.Y+input.Height,content.height,source_height);
     input.X=content.x+scale_coordinate(input.X,content.width,source_width);
@@ -94,7 +102,7 @@ static D3DVIEWPORT8 output_viewport(D3DVIEWPORT8 input) {
 // packet is an actual viewport clear, initialize only the output margins;
 // its color/depth/stencil flags control what happens inside the picture.
 static bool clear_output_margins(IDirect3DDevice8* device) {
-    auto c=xml1_fit_content(output_width,output_height,xml1_guest_display_width(source_width,source_height),source_height);
+    auto c=(wide_mode?xml1_scene_rect:xml1_fit_content)(output_width,output_height,xml1_guest_display_width(source_width,source_height),source_height);
     LONG w=(LONG)output_width,h=(LONG)output_height,right=c.x+c.width,bottom=c.y+c.height;
     D3DRECT bars[4];DWORD count=0;
     if(c.y>0)bars[count++]={0,0,w,c.y};
@@ -383,7 +391,7 @@ static bool replay_stream(IDirect3DDevice8* device, FILE* file, const char* capt
             if(rect.x1<0||rect.y1<0||rect.x2<rect.x1||rect.y2<rect.y1||rect.x2>(LONG)source_width||rect.y2>(LONG)source_height)
                 throw std::runtime_error("Invalid guest clear rectangle");
             D3DVIEWPORT8 area={(DWORD)rect.x1,(DWORD)rect.y1,(DWORD)(rect.x2-rect.x1),(DWORD)(rect.y2-rect.y1),0,1};
-            area=output_viewport(area);
+            area=output_viewport(area,wide_mode && full_guest_view(area));
             rect={(LONG)area.X,(LONG)area.Y,(LONG)(area.X+area.Width),(LONG)(area.Y+area.Height)};
         }
         bool margins_cleared=false;
@@ -398,17 +406,18 @@ static bool replay_stream(IDirect3DDevice8* device, FILE* file, const char* capt
         frame_open=true;
         DWORD flags=((clear[0]&0xF0)?D3DCLEAR_TARGET:0)|((clear[0]&1)?D3DCLEAR_ZBUFFER:0)|((clear[0]&2)?D3DCLEAR_STENCIL:0);
         float depth; std::memcpy(&depth,&clear[2],4);
-        if(clipped_clear) {
+        if(clipped_clear || (wide_mode && xml1_wide_output(output_width,output_height,source_width,source_height))) {
             /* C6 boxes are already intersected in guest space. Native D3D8
              * additionally clips Clear to its current viewport, which might
              * still belong to an unrelated draw. A following draw sets its own. */
-            auto content=output_viewport({0,0,source_width,source_height,0,1});
+            auto content=output_viewport({0,0,source_width,source_height,0,1},wide_mode!=0);
             cached_viewport(device,&content);
             rects.erase(std::remove_if(rects.begin(),rects.end(),[](const D3DRECT& r){
                 return r.x1==r.x2 || r.y1==r.y2; // may collapse when downscaling
             }),rects.end());
-        } else if(!clear[4]) {
-            auto content=xml1_fit_content(output_width,output_height,xml1_guest_display_width(source_width,source_height),source_height);
+        }
+        if(!clipped_clear && !clear[4]) {
+            auto content=(wide_mode?xml1_scene_rect:xml1_fit_content)(output_width,output_height,xml1_guest_display_width(source_width,source_height),source_height);
             rects.push_back({content.x,content.y,content.x+content.width,content.y+content.height});
         }
         if(!rects.empty()) checked(device->Clear((DWORD)rects.size(),rects.data(),flags,clear[1],depth,clear[3]));
@@ -489,7 +498,37 @@ static bool replay_stream(IDirect3DDevice8* device, FILE* file, const char* capt
             read(indices.data(),indices.size()*2);
             for(auto index:indices)if(index>=vertex_count)throw std::runtime_error("Index exceeds supplied vertices");
         }
-        viewport=output_viewport(viewport);
+        if(live && wide_mode>=2 && full_guest_view(viewport) &&
+           xml1_wide_output(output_width,output_height,source_width,source_height) &&
+           matrices[2].m[2][3]!=0 && matrices[2].m[3][3]==0 && matrices[2].m[0][0]!=0) {
+            static bool seen[2]={};
+            float ratio=std::fabs(matrices[2].m[1][1]/matrices[2].m[0][0]);
+            bool expanded=std::fabs(ratio-xml1_camera_ratio(output_width,output_height,wide_mode))<.001f;
+            if(!seen[expanded]) {
+                std::printf("[WIDE CAMERA] %s aspect=%.5f frame=%ux%u\n",
+                    expanded?"expanded guest projection":"renderer fallback",ratio,output_width,output_height);
+                seen[expanded]=true;
+            }
+        }
+        const bool scene=wide_mode && full_guest_view(viewport) &&
+            xml1_expand_camera(output_width,output_height,source_width,source_height,
+                               matrices[2],header[4]==0x80000001u,vb.data(),vertex_count,stride,wide_mode);
+        const bool check_hud=live && wide_mode && corner_mode && hud_allowed && !scene &&
+            full_guest_view(viewport) && xml1_wide_output(output_width,output_height,source_width,source_height);
+        viewport=output_viewport(viewport,scene);
+        static HudBatch batch;
+        bool split_hud=false;
+        if(check_hud) {
+            const bool program=header[4]==0x80000001u;
+            auto place=xml1_hud_draw(matrices,program,vb.data(),vertex_count,stride);
+            if(!place.side)
+                split_hud=batch.split(matrices,program,vb.data(),stride,header[5],vertices,
+                                      index_count?indices.data():nullptr);
+            unsigned x=viewport.X;
+            xml1_place_hud(place,corner_mode,output_width,x,viewport.Width,matrices[2],
+                            program,vb.data(),vertex_count,stride);
+            viewport.X=x;
+        }
         cached_viewport(device,&viewport);
         cached_transform(device,D3DTS_WORLD,&matrices[0]);
         cached_transform(device,D3DTS_VIEW,&matrices[1]);
@@ -541,7 +580,21 @@ static bool replay_stream(IDirect3DDevice8* device, FILE* file, const char* capt
         auto type=header[5]==5?D3DPT_TRIANGLELIST:header[5]==6?D3DPT_TRIANGLESTRIP:D3DPT_TRIANGLEFAN;
         unsigned primitives=header[5]==5?vertices/3:vertices-2;
         static const bool legacy_geometry=std::getenv("XML1_DX8_LEGACY_GEOMETRY")!=nullptr;
-        if(legacy_geometry) {
+        if(split_hud) {
+            for(const auto& run:batch.runs) {
+                auto area=viewport;
+                auto projection=matrices[2];
+                unsigned x=area.X;
+                auto data=batch.bytes.data()+size_t(run.first)*stride;
+                xml1_place_hud(run.place,corner_mode,output_width,x,area.Width,projection,
+                               header[4]==0x80000001u,data,run.count,stride);
+                area.X=x;
+                cached_viewport(device,&area);
+                cached_transform(device,D3DTS_PROJECTION,&projection);
+                if(legacy_geometry)checked(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,run.count/3,data,stride));
+                else geometry_stream.draw(device,D3DPT_TRIANGLELIST,run.count/3,data,run.count,stride,nullptr,0);
+            }
+        } else if(legacy_geometry) {
             if(index_count)checked(device->DrawIndexedPrimitiveUP(type,0,vertex_count,primitives,indices.data(),D3DFMT_INDEX16,vb.data(),stride));
             else checked(device->DrawPrimitiveUP(type,primitives,vb.data(),stride));
         } else geometry_stream.draw(device,type,primitives,vb.data(),vertex_count,stride,index_count?indices.data():nullptr,index_count);
@@ -557,6 +610,8 @@ static bool replay_stream(IDirect3DDevice8* device, FILE* file, const char* capt
         static Xml1PcInputSnapshot color_settings={};
         static bool color_known=false;
         color_known=xml1_pc_channel_read(&color_settings,1) || color_known;
+        if(color_known)corner_mode=int(color_settings.settings.corner_hud);
+        hud_allowed=color_known && !color_settings.native_menu && !color_settings.menu_active;
         if(color_known) {
             display_color.apply(device,native_readback,color_settings.settings.brightness,color_settings.settings.gamma);
         std::string shader_path;
@@ -566,7 +621,7 @@ static bool replay_stream(IDirect3DDevice8* device, FILE* file, const char* capt
         DWORD shader=custom_shader.load(device,shader_path.c_str());
         unsigned shader_result=shader?1:(shader_path.empty()?0:2);
         if(shader) {
-            auto content=xml1_fit_content(output_width,output_height,xml1_guest_display_width(source_width,source_height),source_height);
+            auto content=(wide_mode?xml1_scene_rect:xml1_fit_content)(output_width,output_height,xml1_guest_display_width(source_width,source_height),source_height);
             const RECT area={content.x,content.y,content.x+content.width,content.y+content.height};
             try {custom_shader_frame.apply(device,native_readback,100,100,shader,&area);}
             catch(const std::exception &error) {

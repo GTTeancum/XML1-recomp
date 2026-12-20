@@ -10,12 +10,13 @@
 // native menu system from its packaged IGB resources, never by this worker.
 namespace pc_ui {
 static unsigned client_width=1280,client_height=720;
+static unsigned render_width=1280,render_height=720;
 static unsigned aspect_width=1280,aspect_height=720;
 static void input_key(unsigned value,bool down) {
     xml1_pc_channel_key(value,down);
 }
 static void input_mouse(int x,int y,unsigned button,bool down,int wheel) {
-    const auto inner=xml1_fit_content(client_width,client_height,aspect_width,aspect_height);
+    const auto inner=xml1_menu_rect(client_width,client_height,render_width,render_height,aspect_width,aspect_height);
     x-=inner.x;y-=inner.y;
     if(!xml1_pc_channel_pointer_event(x,y,button,down,wheel,inner.width,inner.height)) {
         if((x<0 || y<0 || x>=inner.width || y>=inner.height) && (down || wheel))return;

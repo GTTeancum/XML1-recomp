@@ -23,6 +23,7 @@ extern "C" void xml1_pc_settings_defaults(Xml1PcSettings *s) {
     s->width=1920; s->height=1080; s->keyboard_enabled=1;
     s->mouse_sensitivity=100;
     s->view_shake=1;
+    s->wide_mode=2;s->corner_hud=2;s->pad_driver=0;
     s->brightness=100;s->gamma=100;
     std::strcpy(s->shader,"@build");
     const uint32_t keys[]={'W','S','A','D',VK_NUMPAD4,VK_NUMPAD6,VK_SPACE,'E',
@@ -108,6 +109,8 @@ extern "C" int xml1_pc_settings_validate(const Xml1PcSettings *s,char *error,uns
     if(!xml1_pc_resolution_supported(s->width,s->height)) return fail(error,capacity,"Resolution must be 640..8192 by 480..8192, at most 16777216 pixels");
     if(s->fullscreen>1 || s->keyboard_enabled>1 || s->separate_controllers>1 ||
        s->invert_camera_y>1 || s->view_shake>1 || s->keyboard_player>3) return fail(error,capacity,"Invalid input/display option");
+    if(s->wide_mode>3 || s->corner_hud>2 || s->pad_driver>2)
+        return fail(error,capacity,"Invalid WideMode, CornerHUD or PadDriver");
     if(s->fsaa!=0 && s->fsaa!=2 && s->fsaa!=4 && s->fsaa!=8)
         return fail(error,capacity,"FSAA must be Off, 2x, 4x or 8x");
     if(s->mouse_sensitivity<10 || s->mouse_sensitivity>300) return fail(error,capacity,"Mouse sensitivity must be 10 through 300");
@@ -145,6 +148,8 @@ static const Field fields[]={
     {"SeparateControllers",&Xml1PcSettings::separate_controllers},
     {"MouseSensitivity",&Xml1PcSettings::mouse_sensitivity},{"InvertCameraY",&Xml1PcSettings::invert_camera_y},
     {"ViewShake",&Xml1PcSettings::view_shake},
+    {"WideMode",&Xml1PcSettings::wide_mode},{"CornerHUD",&Xml1PcSettings::corner_hud},
+    {"PadDriver",&Xml1PcSettings::pad_driver},
     {"Brightness",&Xml1PcSettings::brightness},{"Gamma",&Xml1PcSettings::gamma}
 };
 static std::string trim(std::string s) {
@@ -154,6 +159,12 @@ static std::string trim(std::string s) {
 extern "C" int xml1_pc_settings_load(const char *path,Xml1PcSettings *out,char *error,unsigned capacity) {
     try {
         Xml1PcSettings s; xml1_pc_settings_defaults(&s);
+        // Migrate v2. An explicit PC setting below takes priority.
+        if(!std::strcmp(path,"pc-settings.ini")) {
+            auto legacy=std::filesystem::absolute(L"ultrawide.ini");
+            UINT mode=GetPrivateProfileIntW(L"Ultrawide",L"CornerHUD",0,legacy.c_str());
+            s.corner_hud=mode<=2?mode:0;
+        }
         if(!std::filesystem::exists(std::filesystem::u8path(path))) { *out=s;return 1; }
         std::ifstream input(std::filesystem::u8path(path));
         if(!input) return fail(error,capacity,"Cannot read PC settings");

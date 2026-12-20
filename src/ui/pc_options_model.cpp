@@ -49,7 +49,8 @@ extern "C" int xml1_pc_options_apply(Xml1PcOptionsModel *m,const char *path) {
     if(!xml1_pc_settings_save(path,&m->draft,m->status,sizeof(m->status)))return 0;
     // Saving does not apply these fields to the running game. Keep the restart
     // notice until the saved configuration matches what this process is using.
-    bool restart=m->draft.width!=m->running.width || m->draft.height!=m->running.height ||
+    bool restart=m->draft.pad_driver!=m->running.pad_driver || m->draft.wide_mode!=m->running.wide_mode ||
+        m->draft.width!=m->running.width || m->draft.height!=m->running.height ||
         m->draft.fullscreen!=m->running.fullscreen || m->draft.fsaa!=m->running.fsaa ||
         m->draft.keyboard_enabled!=m->running.keyboard_enabled || m->draft.keyboard_player!=m->running.keyboard_player ||
         m->draft.separate_controllers!=m->running.separate_controllers;
