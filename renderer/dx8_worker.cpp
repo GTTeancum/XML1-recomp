@@ -227,9 +227,23 @@ int main(int argc, char** argv) {
         render_width=width;render_height=height;
     }
     output_width=render_width;output_height=render_height;
+    if(liveMode && !vblankMode) {
+        wchar_t ini[32768];
+        DWORD len=GetFullPathNameW(L"ultrawide.ini",32768,ini,nullptr);
+        if(len && len<32768) {
+            UINT mode=GetPrivateProfileIntW(L"Ultrawide",L"CornerHUD",0,ini);
+            corner_mode=mode<=2?int(mode):0;
+        }
+        if(pc_connected) {
+            wide_mode=initial_input.settings.wide_mode;
+            corner_mode=int(initial_input.settings.corner_hud);
+        }
+        std::printf("[ULTRAWIDE] CornerHUD=%d WideMode=%u\n",corner_mode,wide_mode);
+    }
     const bool standard_aspect=(uint64_t)render_width*3==(uint64_t)render_height*4;
     pc_ui::aspect_width=standard_aspect?640:1280;pc_ui::aspect_height=standard_aspect?480:720;
-    window_render_width=render_width;window_render_height=render_height;
+    window_render_width=pc_ui::render_width=render_width;
+    window_render_height=pc_ui::render_height=render_height;
     pc_ui::client_width=render_width;pc_ui::client_height=render_height;
     RECT client = {0, 0, (LONG)render_width, (LONG)render_height};
     AdjustWindowRect(&client, windowStyle, FALSE);

@@ -250,7 +250,8 @@ struct Match { uint64_t file=0,chain=0; bool valid=false; };
 struct Entry { IDirect3DTexture8 *texture; size_t bytes; uint64_t touched; };
 struct State {
     bool initialized=false,active=false,dumping=false;
-    std::wstring root,dump_root;
+    std::wstring root,dump_root,disk_dir;
+    uint64_t disk_hits=0,disk_saved=0;
     std::unordered_map<uint64_t,std::wstring> files;
     std::unordered_map<uint64_t,Entry> cache;
     std::unordered_set<uint64_t> failed,dumped;
@@ -306,6 +307,12 @@ static State &initialize(IDirect3DDevice8 *device) {
         return s;
     }
     s.active=!s.files.empty();
+    const wchar_t *disk=_wgetenv(L"XML1_HD_DISK_CACHE");
+    if(s.active && (!disk || *disk!=L'0')) {
+        const auto dir=s.root+L"\\hd-cache-v1";
+        if(CreateDirectoryW(dir.c_str(),nullptr) || GetLastError()==ERROR_ALREADY_EXISTS)
+            s.disk_dir=dir;
+    }
     std::printf("[TEXTURE PACK] root=%ls replacements=%zu duplicates=%u max=%ux%u budget_mb=%zu active=%d\n",
         s.root.c_str(),s.files.size(),duplicates,s.max_width,s.max_height,s.budget>>20,s.active);
     return s;
@@ -376,10 +383,17 @@ static bool make_room(State &s,IDirect3DDevice8 *device,size_t bytes,IDirect3DTe
     }
     return true;
 }
+#include "hd_disk_cache.h"
 static IDirect3DTexture8 *load(State &s,IDirect3DDevice8 *device,const std::wstring &path,unsigned width,unsigned height,
-                               uint32_t packed,const std::vector<unsigned char> &wire,D3DFORMAT d3d_format,size_t &bytes,IDirect3DTexture8 *protected_texture) {
+                               uint32_t packed,const std::vector<unsigned char> &wire,D3DFORMAT d3d_format,size_t &bytes,IDirect3DTexture8 *protected_texture,uint64_t diskKey=0) {
     double started=perf_now_ms();
-    unsigned pw,ph;std::vector<unsigned char> image=decode_png(s,path,pw,ph);
+    DiskLevels disk;
+    try {disk.identify(s.disk_dir,path,diskKey,s.max_width,s.max_height,unsigned(d3d_format));}
+    catch(...) {disk.file.clear();}
+    const bool hit=disk.read(width,height,packed,s.max_width,s.max_height,s.budget);
+    unsigned pw=width*disk.header.scale,ph=height*disk.header.scale;
+    std::vector<unsigned char> image;
+    if(!hit)image=decode_png(s,path,pw,ph);
     s.decode_ms+=perf_now_ms()-started;started=perf_now_ms();
     if(pw%width || ph%height || pw/width!=ph/height)throw std::runtime_error("replacement is not a uniform multiple of the original size");
     unsigned scale=pw/width,extra=0;
@@ -394,6 +408,7 @@ static IDirect3DTexture8 *load(State &s,IDirect3DDevice8 *device,const std::wstr
     }
     if(!make_room(s,device,bytes,protected_texture))return nullptr; // transient, not a bad PNG
     const unsigned levels=extra+original_levels;
+    const bool capture=!hit && pw==width*scale && disk.prepare(pw,ph,packed,scale);
     IDirect3DTexture8 *staging=nullptr,*texture=nullptr;
     checked_upload(device->CreateTexture(pw,ph,levels,0,d3d_format,D3DPOOL_SYSTEMMEM,&staging));
     try {
@@ -403,8 +418,12 @@ static IDirect3DTexture8 *load(State &s,IDirect3DDevice8 *device,const std::wstr
         const unsigned generated=extra?extra:levels;
         for(unsigned level=0;level<generated;++level) {
             D3DLOCKED_RECT lock={};checked_upload(staging->LockRect(level,&lock,nullptr,0));
-            encode_level(image,w,h,format,lock);checked_upload(staging->UnlockRect(level));
-            if(level+1<generated)image=half(image,w,h);
+            try {
+                if(!hit)encode_level(image,w,h,format,lock);
+                if(hit || capture)disk.transfer(lock,w,h,format,hit);
+            } catch(...) {staging->UnlockRect(level);throw;}
+            checked_upload(staging->UnlockRect(level));
+            if(!hit && level+1<generated)image=half(image,w,h);
             w=std::max(1u,w/2);h=std::max(1u,h/2);
         }
         // The authored chain follows unchanged, including P8 palette expansion.
@@ -428,6 +447,10 @@ static IDirect3DTexture8 *load(State &s,IDirect3DDevice8 *device,const std::wstr
         const DWORD tag=extra;checked_upload(texture->SetPrivateData(extra_levels_tag,&tag,sizeof(tag),0));
     } catch(...) {staging->Release();if(texture)texture->Release();throw;}
     staging->Release();
+    if(hit)++s.disk_hits;
+    else if(capture) {
+        try {if(disk.save())++s.disk_saved;} catch(...) {} // Optional, e.g. low memory.
+    }
     return texture;
 }
 #undef checked_upload
@@ -455,7 +478,7 @@ static IDirect3DTexture8 *acquire(State &s,IDirect3DDevice8 *device,unsigned wid
     const double started=perf_now_ms();
     size_t bytes=0;IDirect3DTexture8 *texture=nullptr;
     const auto &path=s.files.at(match.file);
-    try {texture=load(s,device,path,width,height,packed,wire,d3d_format,bytes,protected_texture);}
+    try {texture=load(s,device,path,width,height,packed,wire,d3d_format,bytes,protected_texture,cache_key);}
     catch(const UploadPressure &) {++s.pressure_skips;return nullptr;}
     catch(const std::bad_alloc &) {++s.pressure_skips;return nullptr;}
     catch(const std::exception &error) {
@@ -495,8 +518,8 @@ static DWORD stage_state(D3DTEXTURESTAGESTATETYPE type,DWORD value,unsigned extr
 static void report() {
     const State &s=state();
     if(!s.active && !s.dumping)return;
-    std::printf("[TEXTURE PACK] keys=%llu loads=%llu hits=%llu failures=%llu resident=%zu bytes=%zu load_ms=%.1f decode_ms=%.1f encode_ms=%.1f max_load_ms=%.1f forced_mip_draws=%llu dumped=%zu pressure_skips=%llu\n",
-        s.keys,s.loads,s.hits,s.failures,s.cache.size(),s.cache_bytes,s.load_ms,s.decode_ms,s.encode_ms,s.max_load_ms,s.forced_mips,s.dumped.size(),s.pressure_skips);
+    std::printf("[TEXTURE PACK] keys=%llu loads=%llu hits=%llu failures=%llu resident=%zu bytes=%zu load_ms=%.1f decode_ms=%.1f encode_ms=%.1f max_load_ms=%.1f forced_mip_draws=%llu dumped=%zu pressure_skips=%llu disk_hits=%llu disk_saved=%llu\n",
+        s.keys,s.loads,s.hits,s.failures,s.cache.size(),s.cache_bytes,s.load_ms,s.decode_ms,s.encode_ms,s.max_load_ms,s.forced_mips,s.dumped.size(),s.pressure_skips,s.disk_hits,s.disk_saved);
 }
 static void clear() {
     State &s=state();

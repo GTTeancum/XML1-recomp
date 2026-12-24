@@ -12,6 +12,7 @@
 #include <cmath>
 #include <filesystem>
 #include <algorithm>
+#include "../../renderer/guest_camera.h"
 
 namespace {
 Xml1PcOptionsModel native_model{};
@@ -29,6 +30,8 @@ unsigned pending_click=0;
 unsigned pending_hover=0;
 unsigned dragging_slider=0;
 bool advanced_space_held=true;
+bool wide_page=false;
+#include "wide_options.inc"
 struct NativeItem {
     std::string command;
     std::string gamevar;
@@ -112,6 +115,14 @@ void capture_update() {
 std::string value(const std::string &key) {
     const auto &s=native_model.draft;
     unsigned action=0,slot=0;
+    if(wide_page) {
+        if(key=="binding_device")return "Ultrawide / Gamepads";
+        if(key=="scroll")return "Display / Input";
+        if(key.compare(0,8,"rowname_")==0 && binding_index(key.c_str()+8,action,slot) && action<visible_rows)
+            return wide_names[action];
+        if(key.compare(0,7,"rowkey_")==0 && binding_index(key.c_str()+7,action,slot) && action<visible_rows)
+            return slot?"Next >":wide_label(s,action);
+    }
     if(key.compare(0,8,"rowname_")==0 && binding_index(key.c_str()+8,action,slot) && action<visible_rows)
         return action_labels[native_model.page+action];
     if(key.compare(0,7,"rowkey_")==0 && binding_index(key.c_str()+7,action,slot) && action<visible_rows)
@@ -179,6 +190,19 @@ std::string value(const std::string &key) {
 }
 }
 
+extern "C" void xml1_adjust_world_camera(float *p) {
+    Xml1PcInputSnapshot current{};
+    if(!xml1_pc_channel_read(&current,1) || current.native_menu || current.menu_active)return;
+    const auto &s=current.settings;
+    if(xml1_camera_adjust(p,s.width,s.height,s.wide_mode)) {
+        static bool reported=false;
+        if(!reported) {
+            std::fprintf(stderr,"[WIDE CAMERA] guest projection adjusted for %ux%u mode %u\n",s.width,s.height,s.wide_mode);
+            reported=true;
+        }
+    }
+}
+
 extern "C" int xml1_pc_filter_camera_shake(float *xyz) {
     if(!xyz)return 0;
     Xml1PcInputSnapshot current{};
@@ -229,6 +253,7 @@ extern "C" int xml1_pc_native_token(const char *token) {
         if(!xml1_pc_settings_load("pc-settings.ini",&settings,error,sizeof(error))) {
             std::fprintf(stderr,"[PC NATIVE] Cannot load settings: %s\n",error);return 1;
         }
+        wide_page=false;
         xml1_pc_options_open(&native_model,&settings);native_owner=0;pending_click=pending_hover=0;vertex_items.clear();
         Xml1PcInputSnapshot current{};
         if(xml1_pc_channel_read(&current,1))native_model.running=current.settings;
@@ -236,10 +261,19 @@ extern "C" int xml1_pc_native_token(const char *token) {
         std::fprintf(stderr,"[PC NATIVE] Ignored action outside settings session: %s\n",action);return 1;
     } else if(!std::strcmp(action,"bindings_controller") || !std::strcmp(action,"bindings_keyboard") || !std::strcmp(action,"binding_device")) {
         xml1_pc_channel_capture(0);native_model.binding_action=-1;native_model.status[0]=0;
-        native_model.controller_bindings=!std::strcmp(action,"binding_device")?!native_model.controller_bindings:
-            !std::strcmp(action,"bindings_controller");
+        if(!std::strcmp(action,"binding_device")) {
+            if(wide_page){wide_page=false;native_model.controller_bindings=0;}
+            else if(native_model.controller_bindings)wide_page=true;
+            else native_model.controller_bindings=1;
+            if(!wide_page && native_model.controller_bindings)
+                std::snprintf(native_model.status,sizeof(native_model.status),"Select again for Ultrawide / Gamepads.");
+        } else {
+            wide_page=false;
+            native_model.controller_bindings=!std::strcmp(action,"bindings_controller");
+        }
     } else if(!std::strncmp(action,"device_",7) && std::strlen(action)==8 && action[7]>='1' && action[7]<='4') {
         xml1_pc_channel_capture(0);
+        wide_page=false;
         const unsigned player=(unsigned)(action[7]-'1');
         xml1_pc_options_select_player(&native_model,player);
         Xml1PcInputSnapshot current{};
@@ -259,7 +293,7 @@ extern "C" int xml1_pc_native_token(const char *token) {
         xml1_pc_channel_capture(0);
         xml1_pc_options_defaults(&native_model);
     } else if(!std::strcmp(action,"scroll_next") || !std::strcmp(action,"scroll_prev")) {
-        if(native_model.binding_action>=0)return 1;
+        if(native_model.binding_action>=0 || wide_page)return 1;
         if(!std::strcmp(action,"scroll_next"))
             native_model.page=native_model.page+visible_rows>XML1_PC_ACTION_COUNT-visible_rows?
                 XML1_PC_ACTION_COUNT-visible_rows:native_model.page+visible_rows;
@@ -267,6 +301,11 @@ extern "C" int xml1_pc_native_token(const char *token) {
     } else if(!std::strncmp(action,"rowbind_",8)) {
         unsigned row=0,slot=0;
         if(binding_index(action+8,row,slot) && row<visible_rows) {
+            if(wide_page) {
+                wide_cycle(native_model.draft,row,slot);
+                std::snprintf(native_model.status,sizeof(native_model.status),"Apply to save. Restart for display or driver changes.");
+                return 1;
+            }
             auto command="pcnative_bind_"+std::to_string(native_model.page+row)+"_"+std::to_string(slot);
             return xml1_pc_native_token(command.c_str());
         }
@@ -287,6 +326,8 @@ extern "C" int xml1_pc_native_token(const char *token) {
             Xml1PcInputSnapshot current{};
             if(xml1_pc_channel_read(&current,1)) {
                 auto live=native_model.applied;
+                live.wide_mode=current.settings.wide_mode;
+                live.pad_driver=current.settings.pad_driver;
                 live.width=current.settings.width;live.height=current.settings.height;
                 live.fullscreen=current.settings.fullscreen;live.fsaa=current.settings.fsaa;
                 live.keyboard_enabled=current.settings.keyboard_enabled;

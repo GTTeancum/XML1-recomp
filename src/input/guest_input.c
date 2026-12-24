@@ -17,7 +17,9 @@ static int test_mode;
 static int pc_test_mode;
 static SRWLOCK pc_poll_lock=SRWLOCK_INIT;
 static SRWLOCK physical_poll_lock=SRWLOCK_INIT;
-static xml1_controller_retry physical_retry;
+static xml1_controller_retry physical_retry,xinput_retry;
+static unsigned driver_mode,xinput_mask;
+extern int xml1_direct_read(unsigned slot,unsigned reserved,Xml1PcGamepad *out);
 static uint64_t physical_calls,physical_skips;
 static double physical_ms,physical_max_ms;
 static DWORD measured_physical_poll(unsigned slot,XBOX_INPUT_STATE *state) {
@@ -27,7 +29,21 @@ static DWORD measured_physical_poll(unsigned slot,XBOX_INPUT_STATE *state) {
         ++physical_skips;ReleaseSRWLockExclusive(&physical_poll_lock);return DISCONNECTED;
     }
     LARGE_INTEGER begin,end,frequency;QueryPerformanceFrequency(&frequency);QueryPerformanceCounter(&begin);
-    DWORD result=xbox_InputGetState(slot,state);
+    DWORD result=DISCONNECTED;
+    if(driver_mode!=2 && xml1_controller_probe_due(&xinput_retry,slot,now)) {
+        result=xbox_InputGetState(slot,state);
+        xml1_controller_probe_result(&xinput_retry,slot,now,result);
+        if(!result)xinput_mask|=1u<<slot;
+        else xinput_mask&=~(1u<<slot);
+    }
+    if(result==DISCONNECTED && driver_mode!=1) {
+        Xml1PcGamepad pad;
+        if(xml1_direct_read(slot,xinput_mask,&pad)) {
+            memset(state,0,sizeof(*state));
+            memcpy(&state->Gamepad,&pad,sizeof(pad));
+            result=0;
+        }
+    }
     QueryPerformanceCounter(&end);
     double elapsed=1000.0*(end.QuadPart-begin.QuadPart)/frequency.QuadPart;
     ++physical_calls;physical_ms+=elapsed;if(elapsed>physical_max_ms)physical_max_ms=elapsed;
@@ -315,12 +331,19 @@ void xml1_XInitDevices(void)
     test_connected = test_mode ? 1 : 0;
     test_states[0].dwPacketNumber = 1;
     previous_mask = 0;
-    if (!test_mode && !pc_test_mode) xbox_InputInit();
+    if (!test_mode && !pc_test_mode) {
+        Xml1PcInputSnapshot settings={0};
+        driver_mode=xml1_pc_channel_read(&settings,1)?settings.settings.pad_driver:0;
+        memset(&physical_retry,0,sizeof(physical_retry));
+        memset(&xinput_retry,0,sizeof(xinput_retry));
+        xinput_mask=0;
+        if(driver_mode!=2)xbox_InputInit();
+    }
     uint32_t mask = connected_mask();
     write32(GAMEPAD_TYPE, mask);
     write32(GAMEPAD_TYPE + 4, mask);
     write32(GAMEPAD_TYPE + 8, 0);
-    fprintf(stderr, "[INPUT] initialized %s; connected mask=%X\n", test_mode ? "process-local test pad" : "Windows XInput", mask);
+    fprintf(stderr, "[INPUT] initialized %s; connected mask=%X\n", test_mode ? "process-local test pad" : driver_mode==2?"DirectInput":driver_mode==1?"XInput":"XInput + DirectInput", mask);
     finish(2, 0);
 }
 void xml1_XGetDevices(void)
@@ -393,7 +416,9 @@ void xml1_XInputSetState(void)
         Xml1PcInputSnapshot input={0};
         int slot=xml1_pc_channel_read(&input,1)?xml1_pc_controller_slot(&input.settings,(unsigned)port):port;
         if(slot>=0) {
-            result=xbox_InputSetState((DWORD)slot,&vibration);
+            AcquireSRWLockExclusive(&physical_poll_lock);
+            if(xinput_mask&(1u<<slot))result=xbox_InputSetState((DWORD)slot,&vibration);
+            ReleaseSRWLockExclusive(&physical_poll_lock);
             if(result==DISCONNECTED && input.settings.keyboard_enabled && (unsigned)port==input.settings.keyboard_player)result=0;
         }
     }

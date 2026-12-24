@@ -5,7 +5,7 @@
 #include <cstring>
 
 namespace {
-constexpr uint32_t version=15;
+constexpr uint32_t version=16;
 constexpr unsigned pointer_capacity=16;
 struct Shared {
     uint32_t version, bytes;
@@ -17,9 +17,9 @@ struct Shared {
     uint32_t native_pointer, pointer_head, pointer_count, pointer_buttons;
     Xml1PcMenuPointer pointer_events[pointer_capacity];
 };
-static_assert(sizeof(Xml1PcSettings)==1968);
+static_assert(sizeof(Xml1PcSettings)==1980);
 static_assert(sizeof(Xml1PcControlState)==280);
-static_assert(sizeof(Shared)==3128);
+static_assert(sizeof(Shared)==3140);
 HANDLE mapping=nullptr, mutex=nullptr;
 Shared *shared=nullptr;
 struct Lock {
